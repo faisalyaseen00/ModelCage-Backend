@@ -58,3 +58,72 @@ def test_hub_accepts_encoder_only_for_feature_extraction():
     model = info('o/m', b'x', task='feature-extraction', architecture='BertModel')
     assert validate_hub_model(model, 'feature_extraction')[0]['architecture'] == 'BertModel'
     assert validate_hub_model(model, 'text_classification')[0] is None
+
+def test_strace_rows_match_reference_feature_keys():
+    counts, calls = strace_features.parse_counts(COUNT), strace_features.parse_log(LOG)
+    assert counts == {'execve': 1, 'openat': 1, 'read': 1, 'close': 1}
+    assert [c[1] for c in calls] == ['execve', 'openat', 'read', 'close', 'exit_group']
+    row = strace_features.feature_row(counts, calls)
+    assert row['seq_execve_openat'] == 1 and row['proc_seq_P1:openat_P1:read'] == 1
+    assert len(strace_features.SYSCALLS) == len(set(strace_features.SYSCALLS)) == 360
+
+
+def test_process_names_follow_first_appearance():
+    calls = strace_features.parse_log('7 clone(child_stack=NULL, flags=CLONE_VM) = 9\n9 execve("/bin/sh", ["sh"], 0x0) = 0\n')
+    assert strace_features.sequences(calls)[1] == {(('P1', 'clone'), ('P2', 'execve')): 1}
+    records = strace_features.events(calls, 'a')
+    assert records[0]['arguments']['flags'] == 0 and records[2]['arguments']['pathname'] == '/bin/sh'
+
+
+def test_catalog_lists_every_complete_model_and_flags_hybrid(tmp_path):
+    item, _ = backend(tmp_path)
+    for path in ('text-generation/2000_benign_data_presence_frequency_best/OneClassSVM/params-a',
+                 'text-generation/1000_benign_data_presence_hybrid_best/OneClassSVM/params-b',
+                 'text-generation/2000_benign_data_presence_frequency_best/OneClassSVM/fold_1'):
+        folder = tmp_path / 'up' / 'classifier' / 'models' / path
+        folder.mkdir(parents=True)
+        for name in ('vectorizer.pkl', 'scaler.pkl', 'oneclass_svm_model.pkl'):
+            (folder / name).write_bytes(b'x')
+    items = item.catalog('text_generation')
+    assert [i['usable'] for i in items] == [False, True]
+    assert len(item.catalog(include_folds=True)) == 3
+    assert item.resolve(items[1]['id']).startswith('/opt/dynahug/models/text-generation/')
+    with pytest.raises(AnalysisError):
+        item.resolve('pretrained:../../etc')
+
+
+def test_describe_reads_ngram_and_classifier():
+    info = describe('pretrained:text-generation/2000_x_3gram/IsolationForest/params-n_50')
+    assert info['ngram'] == 3 and info['classifier'] == 'IsolationForest' and info['usable']
+
+
+@pytest.mark.integration
+def test_live_paper_models_reproduce_published_internal_test_set():
+    """Real runsc container + DynaHug-main data: published metrics must be reproduced."""
+    from app.analysis import MODELS, UPSTREAM
+    if not (UPSTREAM / 'classifier' / 'data').is_dir():
+        pytest.skip('DynaHug-main classifier/data not present')
+    backend = DynamicAnalyzer()
+    for category, model in MODELS.items():
+        report = backend.evaluate(model)
+        internal = next(r for r in report['results'] if r['dataset'] == 'Internal test set')
+        published = report['published_test_results']
+        assert 'error' not in internal, internal
+        assert internal['samples'] == 400
+        if published:
+            assert abs(internal['accuracy'] - published['accuracy']) < 0.05, (category, internal, published)
+
+
+@pytest.mark.integration
+def test_live_reference_trace_is_scored_by_every_default_classifier():
+    """Real strace capture of a known-safe checkpoint, scored by each paper model."""
+    backend = DynamicAnalyzer()
+    report = backend.calibrate(runs=1)
+    assert set(report['scores']) >= set(MODELS_LIST())
+    # calibrate() keeps earlier results for other classifiers; check only the ones scored now.
+    assert all(len(report['scores'][m]) == 1 and report['scores'][m][0] != float('-inf') for m in MODELS_LIST())
+
+
+def MODELS_LIST():
+    from app.analysis import MODELS
+    return list(MODELS.values())
