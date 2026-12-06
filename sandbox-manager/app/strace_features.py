@@ -78,3 +78,41 @@ _IP = re.compile(r'inet_(?:addr|pton)\((?:AF_INET6?, )?"([^"]+)"\)')
 
 def _bits(text, table):
     return sum(value for name, value in table.items() if re.search(rf'\b{name}\b', text))
+
+def events(calls, analysis_id):
+    """Enter/exit records shaped like the observation policy's input (observations.py)."""
+    records = []
+    for pid, name, arguments, result in calls:
+        args = {}
+        quoted = _QUOTED.search(arguments)
+        if quoted and name not in {'read', 'write', 'sendto', 'recvfrom', 'sendmsg', 'recvmsg'}:
+            args['pathname'] = quoted[1]
+        if name in {'open', 'openat', 'creat'}:
+            args['flags'] = _bits(arguments, _FLAGS)
+        elif name in {'clone', 'clone3'}:
+            args['flags'] = 0x10000 if 'CLONE_THREAD' in arguments else 0
+        elif name in {'mmap', 'mprotect'}:
+            args['prot'] = _bits(arguments, _PROT)
+            args['addr'] = arguments.split(',', 1)[0]
+        ip = _IP.search(arguments)
+        if ip:
+            args['address'] = {'ip': ip[1]}
+        enter = len(records) + 1
+        records.append(dict(analysis_id=analysis_id, sequence=enter, phase='enter', syscall_name=name,
+                            process_id=pid, arguments=args))
+        if result is not None:
+            records.append(dict(analysis_id=analysis_id, sequence=enter + 1, phase='exit', syscall_name=name,
+                                process_id=pid, entry_sequence=enter, return_value=result,
+                                error_status=result.startswith('-1') or None))
+    return records
+
+
+def summary(counts, calls):
+    """Small, model-agnostic facts for reports (never used for classification)."""
+    pids = {pid for pid, _, _, _ in calls}
+    return {
+        'total_calls': sum(counts.values()),
+        'distinct_syscalls': len(counts),
+        'processes': len(pids),
+        'unknown_syscalls': sorted(set(counts) - set(SYSCALLS)),
+    }
