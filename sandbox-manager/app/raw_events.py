@@ -1,4 +1,4 @@
-"""Durable JSONL storage for raw, normalized instrumentation events."""
+"""Immutable per-analysis artifacts (PolicyEventStore); RawEventStore is the legacy single-trace writer."""
 
 import json
 import os
@@ -105,37 +105,33 @@ class PolicyEventStore:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    def finalize(self, analysis_id, assignment, events, metadata, observations):
+    def finalize(self, analysis_id, assignment, run, metadata, observations):
+        """Publish both strace logs and the feature row; metadata is written last."""
         from uuid import UUID
-        from .features import ngrams
+        from . import strace_features
         from .instrumentation import require_category
         from .categories import VALID_CATEGORY_STATUSES
         if str(UUID(analysis_id)) != analysis_id:
             raise ValueError('Invalid analysis ID')
         valid = assignment.validation_status in VALID_CATEGORY_STATUSES
         category = require_category(assignment.task_category).value if valid else None
-        if events and not valid:
-            raise ValueError('Unclassified events cannot enter category datasets')
+        if run and not valid:
+            raise ValueError('Unclassified traces cannot enter category datasets')
         paths = {}
-        if valid:
-            previous = 0
-            for event in events:
-                if event['analysis_id'] != analysis_id or event['sequence'] <= previous or event['event_source'] != 'gvisor_seccheck' or not event['tracepoint'].startswith('syscall/'):
-                    raise ValueError('Invalid, mixed or unordered syscall record')
-                if event.get('phase') not in {'enter', 'exit'}:
-                    raise ValueError('Unknown syscall phase')
-                if event['container_id'] != metadata['sandbox_id']:
-                    raise ValueError('Container identity mismatch in persisted records')
-                previous = event['sequence']
-            # Do not create empty dataset entries when instrumentation never initialized.
-            if events:
-                raw = self.root / 'raw' / category / f'{analysis_id}.jsonl'
-                self._publish(raw, ''.join(json.dumps(e, sort_keys=True) + '\n' for e in events))
-                features = self.root / 'features' / category / f'{analysis_id}.json'
-                self._publish(features, json.dumps({'analysis_id': analysis_id, 'task_category': category,
-                    'capture_status': metadata['capture_status'],
-                    'global': ngrams(events), 'per_thread': ngrams(events, per_thread=True)}, sort_keys=True))
-                paths.update(raw_events=str(raw), features=str(features))
+        # Do not create empty dataset entries when the sandbox never ran.
+        if valid and run and (run.get('count_log') or run.get('log')):
+            folder = self.root / 'raw' / category
+            log, count = folder / f'{analysis_id}_logs.log', folder / f'{analysis_id}_count.log'
+            self._publish(log, run.get('log') or '')
+            self._publish(count, run.get('count_log') or '')
+            counts = strace_features.parse_counts(run.get('count_log') or '')
+            calls = strace_features.parse_log(run.get('log') or '')
+            features = self.root / 'features' / category / f'{analysis_id}.json'
+            self._publish(features, json.dumps({
+                'analysis_id': analysis_id, 'task_category': category, 'capture_status': metadata['capture_status'],
+                'format': 'modelcage-strace-row-v1', 'ngram': 2,
+                'row': strace_features.feature_row(counts, calls, 2)}, sort_keys=True))
+            paths.update(raw_events=str(log), count_log=str(count), features=str(features))
         observation_file = self.root / 'observations' / f'{analysis_id}.jsonl'
         self._publish(observation_file, ''.join(json.dumps(o, sort_keys=True)+'\n' for o in observations))
         paths['observations'] = str(observation_file)

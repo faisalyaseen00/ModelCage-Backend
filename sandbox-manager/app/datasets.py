@@ -11,14 +11,16 @@ import tempfile
 
 from .instrumentation import ModelCategory
 from .categories import VALID_CATEGORY_STATUSES
-from .syscall_names import NAMES
-from .policy import EXECUTION_PROFILE
+from .policy import COMPATIBLE_PROFILES, EXECUTION_PROFILE
+from . import strace_features
 
 CATEGORIES = tuple(c.value for c in ModelCategory)
-# Frozen ABI vocabulary includes unknown/unassigned numbers, never drops events.
-SYSCALLS = tuple(NAMES.get(i, f'syscall_{i}') for i in range(451))
+TAGS = {c: c.replace('_', '-') for c in CATEGORIES}
+# The 360-name syscall vocabulary (app/syscalls.txt). Calls outside it are
+# kept in the raw log and listed in metadata, as the classifiers ignore them.
+SYSCALLS = strace_features.SYSCALLS
 PROFILE = EXECUTION_PROFILE
-SCHEMA = 'syscall-counts-x86_64-v2'
+SCHEMA = 'modelcage-strace-counts-v1'
 LEADING_SYSCALLS = ('read', 'write', 'openat', 'execve', 'connect')
 DATASET_SYSCALLS = (*LEADING_SYSCALLS, *(name for name in SYSCALLS if name not in LEADING_SYSCALLS))
 DATASET_FIELDS = ['Model', 'Category', 'Family', *DATASET_SYSCALLS, 'analysis_id']
@@ -51,22 +53,10 @@ def csv_text(fields, rows):
     return stream.getvalue()
 
 
-def frequencies(events, analysis_id):
-    counts = Counter()
-    previous = 0
-    for e in events:
-        if (e['analysis_id'] != analysis_id or e['sequence'] <= previous
-                or e.get('event_source') != 'gvisor_seccheck'
-                or not e.get('tracepoint', '').startswith('syscall/')
-                or e.get('phase') not in {'enter', 'exit'}):
-            raise ValueError('Invalid or mixed raw event stream')
-        previous = e['sequence']
-        if e['phase'] == 'enter':
-            name = e['syscall_name']
-            if name not in SYSCALLS:
-                raise ValueError('Unknown syscall outside dataset schema; upgrade schema explicitly')
-            counts[name] += 1
-    return {name: counts[name] for name in SYSCALLS}
+def frequencies(count_log):
+    """strace -c table -> counts for every vocabulary syscall (zero when absent)."""
+    counts = strace_features.parse_counts(count_log)
+    return {name: counts.get(name, 0) for name in SYSCALLS}, sum(counts.values())
 
 
 def frequency_report(analysis_id, counts, status, capture_status):
@@ -82,15 +72,13 @@ def eligibility(m):
     reasons = []
     checks = {
         'execution_not_successful': m.get('status') == 'succeeded',
-        'capture_incomplete': m.get('capture_status') == 'captured' and m.get('seccheck_verified') is True,
-        'losses_unknown_or_nonzero': m.get('reported_losses') == 0,
-        'capture_errors': not m.get('capture_errors'),
-        'unmatched_events': m.get('unmatched_exits', 0) == 0 and m.get('unexpected_unmatched_entries', 0) == 0,
+        'capture_incomplete': m.get('capture_status') == 'captured' and m.get('strace_verified') is True,
+        'not_strace_capture': m.get('event_source') == 'strace',
         'cleanup_incomplete': m.get('cleanup_status') == 'destroyed',
         'hashing_paused_or_missing': bool(m.get('model_sha256')),
         'category_not_validated': m.get('collection', {}).get('category_validated') is True,
         'benign_not_reviewed': bool(m.get('collection', {}).get('benign_review')),
-        'unsupported_profile': m.get('execution_profile') == PROFILE,
+        'unsupported_profile': m.get('execution_profile') in COMPATIBLE_PROFILES,
         'unsupported_category': m.get('task_category') in CATEGORIES,
     }
     return [name for name, passed in checks.items() if not passed]
@@ -131,18 +119,15 @@ class DatasetBuilder:
             reasons = eligibility(m)
             counts = None
             category = m.get('task_category')
-            raw = self.root / 'raw' / category / f'{aid}.jsonl' if category in CATEGORIES else None
+            raw = self.root / 'raw' / category / f'{aid}_count.log' if category in CATEGORIES else None
             if raw is None or not raw.is_file():
                 reasons.append('raw_events_missing')
             else:
                 try:
-                    events = [json.loads(line) for line in raw.read_text().splitlines()]
-                    if any(e.get('container_id') != m.get('sandbox_id') for e in events):
-                        raise ValueError('Sandbox identity mismatch')
-                    counts = frequencies(events, aid)
-                    if not sum(counts.values()) or sum(counts.values()) != m.get('event_count') or len(events) != m.get('record_count'):
+                    counts, total = frequencies(raw.read_text())
+                    if not total or total != m.get('event_count'):
                         reasons.append('event_count_mismatch')
-                except (ValueError, KeyError, TypeError):
+                except (ValueError, KeyError, TypeError, UnicodeDecodeError):
                     reasons.append('invalid_raw_events')
             result.append((m, counts, reasons))
         # Stable exact dedup across categories, with conflicting category hashes excluded.
@@ -212,6 +197,40 @@ class DatasetBuilder:
             'training': 'Use only feature_columns for training; fit any scaler on the training split only.'}, indent=2) + '\n'
         return outputs
 
+    def feature_row(self, metadata):
+        """Feature row (counts + seq_* + proc_seq_*) saved with the analysis, or None."""
+        path = self.root / 'features' / str(metadata.get('task_category')) / f"{metadata['analysis_id']}.json"
+        try:
+            return json.loads(path.read_text())['row']
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def training_tables(self, measurements=None, *, training_only=True):
+        """Training-table layout (same as the pretrained release's classifier/data): modelcage_benign_syscall_counts_<tag>.csv.
+
+        Columns are name, filename, every vocabulary syscall, then the seq_* and
+        proc_seq_* columns seen in that category, so the reference svm.py can read it too.
+        """
+        measurements = self.rows() if measurements is None else measurements
+        outputs = {}
+        for category in CATEGORIES:
+            rows = []
+            for m, counts, reasons in measurements:
+                included = not reasons if training_only else measurement_eligible(m, reasons)
+                if m.get('task_category') != category or not included:
+                    continue
+                row = self.feature_row(m) or dict(counts)
+                columns = model_columns(m)
+                rows.append({'name': columns['Model'], 'filename': m.get('filename', ''),
+                             **{k: row.get(k, 0) for k in SYSCALLS},
+                             **{k: v for k, v in row.items() if k.startswith(('seq_', 'proc_seq_'))},
+                             'analysis_id': m['analysis_id']})
+            extra = sorted({k for row in rows for k in row if k.startswith(('seq_', 'proc_seq_'))})
+            outputs[f'modelcage_benign_syscall_counts_{TAGS[category]}.csv'] = csv_text(
+                ['name', 'filename', *SYSCALLS, *extra, 'analysis_id'],
+                [{**{k: 0 for k in extra}, **row} for row in rows])
+        return outputs
+
     def analysis_csv(self, analysis_id, *, normalized=False):
         for metadata, counts, reasons in self.rows():
             if metadata['analysis_id'] == analysis_id:
@@ -243,6 +262,8 @@ class DatasetBuilder:
             for name, content in outputs.items():
                 self._write(destination / name, content)
             for name, content in self.render(measurements, training_only=True).items():
+                self._write(self.root / 'training' / name, content)
+            for name, content in self.training_tables(measurements).items():
                 self._write(self.root / 'training' / name, content)
             # Primary Phase 2 output: one complete capture per row, routed by
             # declared/consistent category. Hashing pause does not suppress it.
@@ -283,7 +304,7 @@ def main():
     try:
         destination = DatasetBuilder(args.data).build()
     except OSError as error:
-        parser.exit(2, f'CSV rebuild failed: {error}\nUse the same OS user that captured the traces (sudo for your sudo-run backend).\n')
+        parser.exit(2, f'CSV rebuild failed: {error}\nUse the same OS user that captured the traces (old sudo-run workspaces are root-owned).\n')
     print(destination)
     quality = json.loads((destination / 'quality.json').read_text())
     print(json.dumps({'capture_rows': quality['categories'], 'excluded': quality['excluded']}, indent=2))

@@ -65,7 +65,7 @@ def test_empty_capture_is_reported_without_fabricated_events(tmp_path):
     trace.capture_status = "unavailable"
     trace.capture_reason = "strace missing"
     collector.finish(trace, exit_code=0, termination_reason="completed")
-    metadata = ModelMetadata("sha", "model.pkl", ".pkl", ModelCategory.IMAGE_CLASSIFICATION)
+    metadata = ModelMetadata("sha", "model.pkl", ".pkl", ModelCategory.FEATURE_EXTRACTION)
     events, metadata_file = RawEventStore(tmp_path / "raw").save(trace, model=metadata)
 
     assert events.read_text() == ""

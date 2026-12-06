@@ -1,4 +1,4 @@
-"""Resumable, sequential collection of reviewed pickle artifacts inside runsc."""
+"""Resumable, sequential collection of reviewed pickle artifacts in the strace runner."""
 import argparse
 import fcntl
 import hashlib

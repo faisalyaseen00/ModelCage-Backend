@@ -1,17 +1,23 @@
 # Automatic category identification
 
-Upload a `.pkl` or `.pickle` without choosing a category. The backend hashes and
-quarantines it, verifies the exact bytes, extracts task evidence, then executes a
-recognized model through the existing disposable runsc/SecCheck pipeline.
+Upload a `.pkl`, `.pickle`, `.bin`, `.pt` or `.pth` file without choosing a
+category. The backend quarantines it (hashing is currently paused for uploads),
+verifies the exact bytes, extracts task evidence, then traces a recognized model
+with the strace runner ([pretrained-classifiers.md](pretrained-classifiers.md)).
+The three categories are the pretrained release's: `text_generation`, `text_classification`,
+`feature_extraction`.
 
 | Evidence | Destination |
 | --- | --- |
 | Recognized causal/text-generation head, e.g. GPT2LMHeadModel | text_generation |
 | Recognized text sequence-classification head, e.g. BertForSequenceClassification | text_classification |
-| Recognized image-classification head, e.g. ViTForImageClassification or torchvision ResNet | image_classification |
 | sklearn Pipeline combining text vectorization with a recognized final classifier | text_classification |
+| `feature-extraction` pipeline tag / task metadata (the Hugging Face collector also requires a base encoder such as BertModel) | feature_extraction |
+| Image heads (e.g. ViTForImageClassification), torchvision classifiers, audio, QA, token-classification, masked-LM heads | unsupported (held for review) |
 
-The explicit recognized-head/class catalog is in `app/categories.py`. Generic
+The explicit recognized-head/class catalog is in `app/categories.py`
+(`ARCHITECTURES`, `FEATURE_ENCODERS`). A base encoder alone does not prove a task,
+so it never identifies `feature_extraction` by itself. Generic
 class-name suffix matching is not used: audio sequence classifiers must not become
 text classifiers, and audio conditional generators must not become text generators.
 Known unsupported heads and declared unsupported tasks are held for review.
@@ -45,8 +51,8 @@ These are declarations extracted from untrusted content, not proof of actual
 behavior. A malicious artifact can misrepresent its type/config. Automatic
 identification does not establish benignness and does not automatically admit a
 manual upload to the reviewed training corpus. The sandbox remains mandatory for
-deserialization. Existing Python-only runner dependencies are unchanged; successful
-identification does not imply successful model loading, `.pt` support, or inference.
+deserialization. Successful identification does not imply successful model
+loading or inference.
 
 ## Outputs and review cases
 
@@ -55,10 +61,10 @@ supplied metadata evidence. Category source, reason, detector version and eviden
 are retained in analysis JSON/progress; metadata CSV includes source, status,
 reason and evidence. The UI shows the detected category and resolution reason.
 
-After capture, the existing pipeline writes:
+After capture, the pipeline writes:
 
-- Raw events: `data/raw/<category>/<analysis_id>.jsonl`
-- 1/2/3-gram features: `data/features/<category>/<analysis_id>.json`
+- strace logs: `data/raw/<category>/<analysis_id>_logs.log` and `_count.log`
+- feature row (counts, `seq_`, `proc_seq_`): `data/features/<category>/<analysis_id>.json`
 - Counts: `data/features/<category>.csv`
 - Relative frequencies: `data/features/<category>.normalized.csv`
 - Identification/execution metadata: `data/metadata.csv`
@@ -77,17 +83,14 @@ required for collection into the reviewed corpus.
 
 ## Verification
 
-Tests cover protocol 0–5 embedded config, GLOBAL/STACK_GLOBAL references, all three
+Tests cover protocol 0–5 embedded config, GLOBAL/STACK_GLOBAL references, the
 categories, nested sklearn pipeline state, absent dependencies, unsupported audio
 heads, conflicting declarations, malformed/recursive/budget-limited input, and a
 malicious reducer that must not execute on the host. Routing tests inspect raw
 traces, n-grams, count/normalized CSVs, registry outcomes, review cases and batch
-deduplication. HTTP tests upload without a category for all three destinations;
-their syscall capture is synthetic, not live integration evidence.
-
-Latest verification: `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest tests -q
--m 'not integration' -p no:cacheprovider` — **181 passed, 11 deselected**. Live
-Docker/SecCheck integration was not rerun for this change.
+deduplication. HTTP tests upload without a category; their syscall capture is
+synthetic strace output (`tests/strace_fixtures.py`), not live evidence.
+Current results: see `../../CLAUDE.md` section 6.
 
 Design references: [Python pickletools](https://docs.python.org/3/library/pickletools.html)
 and [Transformers task-specific auto classes](https://huggingface.co/docs/transformers/model_doc/auto).

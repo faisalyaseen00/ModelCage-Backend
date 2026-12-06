@@ -5,7 +5,8 @@ category from hub metadata (pipeline tag, config architectures, tags, library),
 read the checkpoint's SHA-256 from the hub's LFS metadata, skip it if that hash
 is already in the registry or its family quota is full, and only then download
 and verify the bytes. The existing Collector then quarantines, runs the
-checkpoint in a disposable runsc sandbox, stores raw events and features, and
+checkpoint twice under strace in a disposable strace runner container (runc),
+stores the strace logs and feature row, and
 records the outcome in the same SHA-256 registry.
 
 The host only speaks HTTPS and hashes bytes; it never imports or deserializes a
@@ -25,7 +26,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from .categories import ARCHITECTURES, identify_category
+from .categories import ARCHITECTURES, FEATURE_ENCODERS, identify_category
 from .collection import Collector
 from .datasets import CATEGORIES, DatasetBuilder
 from .policy import MAX_MODEL_BYTES
@@ -98,7 +99,7 @@ class TerminalReport(Report):
 
 
 class LifecycleToReport(logging.Handler):
-    """Forward ModelCage's own sandbox lifecycle log (quarantine → runsc → SecCheck → cleanup)."""
+    """Forward ModelCage's own sandbox lifecycle log (quarantine → runc + strace → cleanup)."""
 
     def __init__(self, report):
         super().__init__(logging.INFO)
@@ -108,7 +109,7 @@ class LifecycleToReport(logging.Handler):
         # Lifecycle records are logged as (timestamp, analysis_id, message).
         message = record.args[-1] if isinstance(record.args, tuple) and record.args else record.getMessage()
         if message.startswith('Syscall entries received: '):
-            self.report.live('capture', f"gVisor SecCheck: {int(message.rsplit(' ', 1)[1]):,} syscalls received")
+            self.report.live('capture', f"strace: {int(message.rsplit(' ', 1)[1]):,} syscalls counted")
             return
         mark = 'fail' if record.levelno >= logging.ERROR else 'skip' if record.levelno >= logging.WARNING else None
         self.report.step('sandbox', message, mark)
@@ -211,7 +212,7 @@ def hub_metadata(info):
     return {
         'pipeline_tag': info.get('pipeline_tag'),
         'tags': [t for t in info.get('tags') or [] if t in {'text-generation', 'text-classification',
-                                                           'image-classification', 'text2text-generation'}],
+                                                           'feature-extraction', 'text2text-generation'}],
         'architectures': [a for a in architectures if isinstance(a, str)][:64],
         'model_type': config.get('model_type'),
         'library': info.get('library_name'),
@@ -233,7 +234,8 @@ def validate_hub_model(info, category):
         return None, f"library is {meta['library']!r}, not transformers"
     if meta['pipeline_tag'] != PIPELINE_TAGS[category]:
         return None, f"pipeline tag {meta['pipeline_tag']!r} does not match {PIPELINE_TAGS[category]!r}"
-    known = [a for a in meta['architectures'] if a in ARCHITECTURES]
+    known = [a for a in meta['architectures'] if a in ARCHITECTURES
+             or category == 'feature_extraction' and a in FEATURE_ENCODERS]
     if not known:
         return None, f"config architectures {meta['architectures']} contain no recognised {category} head"
     assignment = identify_category(b'', None, {key: value for key, value in meta.items() if value is not None})
@@ -257,9 +259,12 @@ def validate_hub_model(info, category):
 class HubCollector(Collector):
     """Collector whose candidates come from Hugging Face instead of a local manifest."""
 
-    def __init__(self, workspace, *, client=None, report=None, **options):
+    def __init__(self, workspace, *, client=None, report=None, discard_checkpoints=False, **options):
         super().__init__(workspace, **options)
         self.client = client or HubClient()
+        # Delete each quarantined checkpoint once it has been traced; traces, features,
+        # hash and the pinned Hub revision are kept, so the file can be fetched again.
+        self.discard_checkpoints = discard_checkpoints
         self.report = report or Report()
         self.stop_requested = False  # set from another thread; honoured between models
         with self.db() as db:
@@ -283,6 +288,8 @@ class HubCollector(Collector):
         The checkpoint is a read-only hard link to the quarantined copy (same
         bytes, no extra disk), next to a model.json describing its provenance,
         category acceptance and collection outcome. Nothing here is loaded.
+        With ``discard_checkpoints`` only model.json is written and the
+        quarantined bytes are deleted to save disk space.
         """
         source = self.workspace / 'quarantine' / f"{checkpoint['sha256']}.pkl"
         if not source.is_file():
@@ -290,7 +297,11 @@ class HubCollector(Collector):
         folder = self.workspace / 'models' / category / info['id'].replace('/', '__')
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / checkpoint['filename']
-        if not target.exists():
+        if self.discard_checkpoints:
+            source.unlink()
+            self.report.step('cleanup', f"checkpoint deleted after tracing ({mib(checkpoint['size'])} freed); "
+                                        'traces, features and revision kept', 'ok')
+        elif not target.exists():
             try:
                 os.link(source, target)
             except OSError:
@@ -300,8 +311,11 @@ class HubCollector(Collector):
                   'category': category, 'family': details['family'], 'architecture': details['architecture'],
                   'checkpoint': checkpoint['filename'], 'sha256': checkpoint['sha256'],
                   'size_bytes': checkpoint['size'], 'category_acceptance': details['category_acceptance'],
+                  'checkpoint_discarded': self.discard_checkpoints and not target.exists(),
                   'status': result['status'], 'reason': result['reason'], 'analysis_id': result['analysis_id'],
-                  'raw_events': f"data/raw/{category}/{result['analysis_id']}.jsonl" if result['analysis_id'] else None}
+                  'raw_events': f"data/raw/{category}/{result['analysis_id']}_logs.log" if result['analysis_id'] else None,
+                  'count_log': f"data/raw/{category}/{result['analysis_id']}_count.log" if result['analysis_id'] else None,
+                  'features': f"data/features/{category}/{result['analysis_id']}.json" if result['analysis_id'] else None}
         (folder / 'model.json').write_text(json.dumps(record, indent=2) + '\n')
         return folder
 
@@ -435,6 +449,8 @@ def main():
     parser.add_argument('--scan-limit', type=int, default=100, help='Hub listing size searched per category')
     parser.add_argument('--family-limit', type=int, default=20)
     parser.add_argument('--retry-failed', action='store_true')
+    parser.add_argument('--discard-checkpoints', action='store_true',
+                        help='Delete each downloaded checkpoint after tracing (keeps traces, features, hash, revision)')
     parser.add_argument('--dry-run', action='store_true',
                         help='Only list and validate candidates; no download, sandbox or registry writes')
     args = parser.parse_args()
@@ -454,6 +470,7 @@ def main():
                    f"({'HF_TOKEN set' if token else 'anonymous, no token'}); read-only, nothing is uploaded")
     report.heading(f'Workspace: {args.workspace.resolve()}')
     collector = HubCollector(args.workspace, family_limit=args.family_limit, report=report,
+                             discard_checkpoints=args.discard_checkpoints,
                              client=HubClient(token=token, report=report))
     results, path = collector.run_hub(args.category or sorted(CATEGORIES), per_category=args.per_category,
                                       scan_limit=args.scan_limit, retry_failed=args.retry_failed)

@@ -18,17 +18,17 @@ for category, names in {
         'AlbertForSequenceClassification', 'ElectraForSequenceClassification',
         'DebertaForSequenceClassification', 'DebertaV2ForSequenceClassification',
         'XLNetForSequenceClassification', 'LlamaForSequenceClassification'),
-    'image_classification': ('ViTForImageClassification', 'DeiTForImageClassification',
-        'DeiTForImageClassificationWithTeacher', 'SwinForImageClassification',
-        'Swinv2ForImageClassification', 'ConvNextForImageClassification',
-        'ConvNextV2ForImageClassification', 'ResNetForImageClassification',
-        'BeitForImageClassification', 'MobileNetV2ForImageClassification',
-        'EfficientNetForImageClassification'),
 }.items():
     ARCHITECTURES.update({name: category for name in names})
 
+# The third category. A base encoder in an artifact does not prove a task, so
+# these count only together with the hub's feature-extraction pipeline tag (hub.py).
+FEATURE_ENCODERS = frozenset({'BertModel', 'RobertaModel', 'DistilBertModel', 'XLMRobertaModel', 'MPNetModel',
+                              'AlbertModel', 'ElectraModel', 'DebertaModel', 'DebertaV2Model', 'T5EncoderModel',
+                              'BartModel', 'CamembertModel', 'NomicBertModel'})
+
 TASK_ALIASES = {name: name.replace('-', '_') for name in
-                ('text-generation', 'text-classification', 'image-classification')}
+                ('text-generation', 'text-classification', 'feature-extraction')}
 TASK_ALIASES.update({value: value for value in TASK_ALIASES.values()})
 TASK_ALIASES.update({'text2text-generation': 'text_generation', 'sentiment-analysis': 'text_classification'})
 VISION_CLASSES = {
@@ -45,7 +45,8 @@ CLASSIFIERS = {'LogisticRegression', 'LogisticRegressionCV', 'SGDClassifier', 'L
 
 def unsupported_head(name):
     return (name.endswith(('ForTokenClassification', 'ForQuestionAnswering', 'ForObjectDetection',
-                           'ForSemanticSegmentation', 'ForAudioClassification', 'ForCTC', 'ForMaskedLM'))
+                           'ForSemanticSegmentation', 'ForAudioClassification',
+                           'ForImageClassification', 'ForImageClassificationWithTeacher', 'ForCTC', 'ForMaskedLM'))
             or name in {'Wav2Vec2ForSequenceClassification', 'HubertForSequenceClassification',
                         'WhisperForConditionalGeneration'})
 
@@ -75,7 +76,7 @@ def validate_category(category, manifest=None):
     tags = manifest.get("task_tags", [])
     if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
         raise ValueError("Manifest task_tags must be a list of strings")
-    known = {"text_generation", "text_classification", "image_classification"}
+    known = {"text_generation", "text_classification", "feature_extraction"}
     candidates = set(tags) & known
     if declared is not None:
         candidates.add(require_category(declared).value)
@@ -169,9 +170,7 @@ but cannot override contradictory automatically extracted evidence.
             elif (ref.module == 'transformers' or ref.module.startswith('transformers.')) and unsupported_head(ref.name):
                 unsupported.append(dict(source=source, field='model_class', value=ref.name))
             elif ref.name in VISION_CLASSES.get(ref.module, set()):
-                add('image_classification', source, 'model_class', ref.name)
-                details.setdefault('architecture', ref.name)
-                details.setdefault('library', 'torchvision')
+                unsupported.append(dict(source=source, field='model_class', value=ref.name))
             elif ref.module == 'sklearn.pipeline' and ref.name == 'Pipeline':
                 steps = mapping.get('steps')
                 if isinstance(steps, list) and 2 <= len(steps) <= 32:

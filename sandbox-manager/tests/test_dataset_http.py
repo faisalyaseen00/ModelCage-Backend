@@ -10,15 +10,14 @@ import requests
 
 from app.modelcage import ModelCage
 from app.web import ModelCageWebServer
-from tests.seccheck_fixtures import manager_fixture, ProtocolSession
+from tests.strace_fixtures import FakeTracer
 from tests.test_categories import HEADS
 
 
 @pytest.mark.network
 @pytest.mark.parametrize('architecture,category', HEADS)
 def test_upload_automatically_saves_backend_csvs(tmp_path, architecture, category):
-    manager, _ = manager_fixture()
-    cage = ModelCage(str(tmp_path / 'manual.sqlite'), manager=manager, capture_factory=ProtocolSession)
+    cage = ModelCage(str(tmp_path / 'manual.sqlite'), tracer=FakeTracer())
     uploads = tmp_path / 'uploads'; uploads.mkdir()
     server = ModelCageWebServer(('127.0.0.1', 0), cage, uploads)
     thread = Thread(target=server.serve_forever); thread.start()
