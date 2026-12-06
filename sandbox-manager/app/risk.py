@@ -44,3 +44,52 @@ RULES = {
     'PICKLE': ('Pickle imports functions that can run code', 'suspicious', 10, 'Pickle contents'),
     'LOAD': ('The model failed to load', 'warning', 5, 'Loading'),
 }
+
+def evidence(trace):
+    """Rule hits in a full strace log: {rule id: [evidence lines]}."""
+    hits = {}
+    # The first execve starts the runner itself; anything after it came from the load.
+    execs = [m[0] for m in EXEC.finditer(trace)][1:]
+    if execs:
+        hits['EXEC'] = execs
+    nets = [m[0] for m in NETWORK.finditer(trace)]
+    if nets:
+        hits['NET'] = nets
+    opened = [(m[1], m[2]) for m in OPEN.finditer(trace)]
+    secrets = sorted({path for path, _ in opened if SENSITIVE.match(path)})
+    if secrets:
+        hits['SECRETS'] = secrets
+    writes = sorted({path for path, rest in opened if WRITE_FLAGS.search(rest) and not path.startswith(WRITE_OK)})
+    if writes:
+        hits['WRITE'] = writes
+    return hits
+
+
+def assess(verdict, score, exit_code, trace, risky_imports=()):
+    """Risk score, level and reasons for one scan."""
+    reasons, total = [], 0
+    if verdict == 'malicious':
+        points = 50 + (min(10, round(abs(score) * 10)) if score is not None else 0)
+        reasons.append(dict(id='CLASSIFIER', title='System-call profile is anomalous', severity='critical',
+                            points=points, category='Classifier',
+                            detail='The One-Class SVM scored this load as unlike any benign model it learned.',
+                            evidence=f'decision score {score:.4f} (below 0 is anomalous)' if score is not None else ''))
+        total += points
+    elif verdict == 'inconclusive':
+        reasons.append(dict(id='CLASSIFIER', title='No reliable verdict', severity='warning', points=20,
+                            category='Classifier', detail='The classifier could not give a trustworthy answer.',
+                            evidence=f'decision score {score:.4f}' if score is not None else 'no score produced'))
+        total += 20
+    hits = evidence(trace or '')
+    if risky_imports:
+        hits['PICKLE'] = list(risky_imports)
+    if exit_code:
+        hits['LOAD'] = [f'exit code {exit_code}']
+    for rule, found in hits.items():
+        title, severity, points, category = RULES[rule]
+        reasons.append(dict(id=rule, title=title, severity=severity, points=points, category=category,
+                            detail=f'{len(found)} occurrence(s) recorded.', evidence=found[0][:300]))
+        total += points
+    total = min(100, total)
+    level = 'critical' if total >= 70 else 'high' if total >= 40 else 'medium' if total >= 20 else 'low'
+    return dict(score=total, level=level, reasons=reasons)
