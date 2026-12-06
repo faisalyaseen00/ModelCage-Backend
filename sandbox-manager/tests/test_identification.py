@@ -11,6 +11,8 @@ from app.modelcage import ModelCage, ModelInputError
 from app.quarantine import QuarantineError
 from tests.strace_fixtures import FakeTracer
 
+pytestmark = pytest.mark.usefixtures("hashing_enabled")
+
 
 def setup(tmp_path):
     runtime = FakeTracer()

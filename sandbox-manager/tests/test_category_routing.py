@@ -12,6 +12,8 @@ from tests.strace_fixtures import FakeTracer
 from tests.test_categories import HEADS, instance
 from tests.test_datasets import candidate, setup_collector
 
+pytestmark = pytest.mark.usefixtures("hashing_enabled")
+
 
 def setup(tmp_path):
     tracer = FakeTracer()
