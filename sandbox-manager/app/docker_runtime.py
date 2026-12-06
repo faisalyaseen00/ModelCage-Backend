@@ -283,47 +283,6 @@ class DockerRuntime:
             error.syscall_output = last_output
             raise
 
-    def exec_monitored(self, container, command, *, timeout, instrumentation, progress=None):
-        """Launch through an explicit guest execve boundary observed by SecCheck."""
-        from time import monotonic, sleep
-        from .seccheck import CaptureFailure
-        if isinstance(command, str) or not command:
-            raise DockerRuntimeError("Monitored execution requires an argument vector")
-        deadline = monotonic() + timeout
-        last_count = -1
-        started = False
-        instrumentation.arm()
-
-        def update():
-            nonlocal last_count, started
-            count = instrumentation.progress()
-            if instrumentation.decoder.root_group and not started:
-                started = True
-                if progress:
-                    progress("workload_started", "Controlled harness process observed by SecCheck")
-            if count != last_count:
-                if progress:
-                    progress("capturing", f"Syscall entries received: {count}", event_count=count)
-                last_count = count
-
-        # Docker exec creates a guest task through runsc control; this need not
-        # produce sentry/execve. A fixed launcher performs an actual guest execve.
-        # Positional arguments avoid interpreting the command as shell source.
-        launch = ["sh", "-c", 'exec "$@"', "modelcage-launch", *command]
-        result = self._exec_once(container, launch, timeout=self._remaining_timeout(deadline), on_tick=update)
-        attribution_deadline = min(deadline, monotonic() + 1)
-        # Include descendants for the same execution budget, not just the parent process.
-        while True:
-            update()
-            if instrumentation.decoder.root_group and not instrumentation.decoder.live_threads:
-                break
-            if not instrumentation.decoder.root_group and monotonic() >= attribution_deadline:
-                raise CaptureFailure("Workload exited without a verified SecCheck execve boundary")
-            self._remaining_timeout(deadline)
-            sleep(0.05)
-        result.capture_status = "captured" if last_count > 0 else "empty"
-        return result
-
     def terminate_workload(self, container):
         """Kill namespace exec processes, retaining init/tmpfs for collector shutdown."""
         result = self._exec_once(container, ["sh", "-c", "kill -KILL -1"], timeout=3)

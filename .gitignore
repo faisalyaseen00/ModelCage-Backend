@@ -11,3 +11,9 @@ __pycache__/
 
 # Hugging Face collection workspace (downloaded models, root-owned)
 sandbox-manager/hf-data/
+sandbox-manager/hf-strace/
+
+# DynaHug upstream clone (pinned in app/dynahug.py)
+third_party/
+sandbox-manager/demo/
+test models/

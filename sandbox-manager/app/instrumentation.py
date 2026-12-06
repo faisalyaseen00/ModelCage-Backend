@@ -12,7 +12,7 @@ class ModelCategory(StrEnum):
 
     TEXT_GENERATION = "text_generation"
     TEXT_CLASSIFICATION = "text_classification"
-    IMAGE_CLASSIFICATION = "image_classification"
+    FEATURE_EXTRACTION = "feature_extraction"
 
 
 class InstrumentationInputError(ValueError):

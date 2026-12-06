@@ -1,4 +1,9 @@
-"""ModelCage-wide sandbox policy settings."""
+"""ModelCage-wide sandbox policy settings.
+
+Model capture uses the strace runner (app/analysis.py, runc + strace). The runsc
+settings below apply to SandboxManager, which now only backs the generic sandbox
+API and its tests; classifier pickles are scored in runsc containers.
+"""
 
 # ModelCage sandboxes must run under gVisor. Docker's host default remains
 # independent from this application policy.
@@ -96,13 +101,17 @@ MODELCAGE_RUNNER_IMAGE = "modelcage-runner:ml-v1"
 
 # Execution profile recorded with every measurement. Changing the runner image
 # changes import-time syscall behaviour, so measurements from different
-# profiles are never mixed in the same category dataset.
-EXECUTION_PROFILE = "pickle-load-ml-v1"
+# profiles are never mixed in the same category dataset. The pipeline runs the
+# pinned reference inference.py under strace (app/analysis.py), so gVisor-era
+# "pickle-load-ml-v1" measurements are excluded as unsupported_profile.
+EXECUTION_PROFILE = "modelcage-strace-881515"
+# Same capture under its pre-rename name; runs recorded with it stay valid.
+COMPATIBLE_PROFILES = frozenset({EXECUTION_PROFILE, "dynahug-strace-881515"})
 
 # Largest model artifact accepted by uploads, batch collection and symbolic
 # category inspection.
 MAX_MODEL_BYTES = 1024 * 1024 * 1024
 
-# Temporarily pause upload hashing. Set True to resume SHA-256 identification.
+# SHA-256 identification of every upload (resumed 2026-12-05). Set False to pause.
 # Legacy unhashed records are never assigned a digest retroactively.
-MODEL_HASHING_ENABLED = False
+MODEL_HASHING_ENABLED = True

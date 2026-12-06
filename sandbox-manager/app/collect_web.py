@@ -3,11 +3,11 @@
 Start, watch and stop ``modelcage.hub`` runs from a browser. Every line shown
 comes from the same Report hooks the terminal uses: real Hugging Face requests,
 category and checkpoint decisions, downloads, SHA-256 checks, sandbox lifecycle
-events and SecCheck syscall counts. Nothing on the page is simulated.
+events and strace syscall counts. Nothing on the page is simulated.
 
-Run it with the same privileges as the CLI collector (sudo, for SecCheck):
+Run it as the same user as the CLI collector (any user in the docker group):
 
-    sudo .venv/bin/python -m modelcage.collect_web --workspace hf-data
+    .venv/bin/python -m modelcage.collect_web --workspace hf-data
 """
 
 import argparse
@@ -26,6 +26,17 @@ from .datasets import CATEGORIES
 from .hub import (HUB_URL, HubClient, HubCollector, LifecycleToReport, PIPELINE_TAGS, Report, TerminalReport,
                   preview)
 
+
+
+def docker_ready():
+    """True when Docker answers and the strace runner image exists (needed for real capture)."""
+    try:
+        from .docker_runtime import DockerRuntime
+        from .analysis import IMAGE
+        DockerRuntime().client.images.get(IMAGE)
+        return True
+    except Exception:
+        return False
 
 class CollectionState:
     """One collection run at a time; its event journal is what the page renders."""
@@ -48,7 +59,7 @@ class CollectionState:
         with self.lock:
             return dict(status=self.status, options=self.options, error=self.error, started=self.started,
                         finished=self.finished, events=self.events[after:], total=len(self.events),
-                        live=dict(self.live), root=os.geteuid() == 0, workspace=str(self.workspace))
+                        live=dict(self.live), root=docker_ready(), workspace=str(self.workspace))
 
     def start(self, options):
         with self.lock:
@@ -82,9 +93,9 @@ class CollectionState:
                 accepted = sum(row['decision'] == 'would_download' for row in rows)
                 report.heading(f'Dry run done: {accepted} would download, {len(rows) - accepted} rejected')
             else:
-                if os.geteuid() != 0:
-                    report.step('sandbox', 'Not running as root: SecCheck cannot attach, so runs will finish as '
-                                           'instrumentation_unavailable. Restart this server with sudo.', 'fail')
+                if not docker_ready():
+                    report.step('sandbox', 'Docker or the strace runner image is unavailable, so models cannot be '
+                                           'traced. Run: python -m modelcage.analysis setup', 'fail')
                 report.heading(f'Workspace: {self.workspace}')
                 collector = HubCollector(self.workspace, family_limit=options['family_limit'], report=report,
                                          client=client)
@@ -328,10 +339,10 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;p
 <li><span><b>Category check</b> · library, pipeline tag and architecture must agree</span></li>
 <li><span><b>Dedup</b> · known SHA-256 or full family quota is skipped before download</span></li>
 <li><span><b>Download + verify</b> · <code>pytorch_model.bin</code> at a pinned revision; size and SHA-256 must match</span></li>
-<li><span><b>Sandbox</b> · gVisor <code>runsc</code>, no network, read-only root, 4 GiB, 1 CPU, 60 s</span></li>
+<li><span><b>Sandbox</b> · Strace runner container (runc), no network, read-only root, no capabilities, 4 GiB, 120 s</span></li>
 <li><span><b>Load</b> · <code>torch.load(weights_only=False)</code> unpickles <code>data.pkl</code> inside the sandbox</span></li>
-<li><span><b>Capture</b> · gVisor SecCheck streams every syscall; any loss rejects the run</span></li>
-<li><span><b>Store</b> · raw JSONL, features, category CSV row; sandbox destroyed</span></li>
+<li><span><b>Capture</b> · Two strace runs: <code>strace -f</code> full log, <code>strace -c -f</code> counts</span></li>
+<li><span><b>Store</b> · both strace logs, feature row, category CSV row; containers destroyed</span></li>
 </ol></section>
 </div>
 <div class="stats" id="stats"></div>
@@ -439,7 +450,7 @@ async function poll() {
   if (atBottom) log.scrollTop = log.scrollHeight;
   const running = v.status === 'running' || v.status === 'stopping';
   $('runstate').textContent = v.status; $('runstate').className = 'pill ' + (running ? 'run' : v.status === 'failed' ? 'bad' : v.status === 'finished' ? 'ok' : '');
-  $('priv').textContent = v.root ? 'running as root · capture available' : 'not root · dry run only';
+  $('priv').textContent = v.root ? 'Docker + strace runner ready · capture available' : 'runner unavailable · dry run only';
   $('priv').className = 'pill hide-sm ' + (v.root ? 'ok' : 'bad');
   $('ws').textContent = v.workspace;
   $('start').disabled = running; $('stop').disabled = v.status !== 'running';
@@ -464,8 +475,9 @@ def main():
     lifecycle.propagate = False
     server = CollectionServer(('127.0.0.1', args.port), state)
     print(f'ModelCage collection dashboard: http://127.0.0.1:{args.port}  (workspace {state.workspace})')
-    if os.geteuid() != 0:
-        print('Not running as root: dry runs work, but sandbox capture needs sudo.')
+    if not docker_ready():
+        print('Docker or the strace runner image is unavailable: dry runs work, capture does not. '
+              'Run: python -m modelcage.analysis setup')
     server.serve_forever()
 
 

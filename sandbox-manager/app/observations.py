@@ -8,7 +8,9 @@ class ObservationPolicy:
     enabled_groups: tuple = ("process", "network", "filesystem", "privilege", "memory", "reconnaissance")
     approved_write_roots: tuple = ("/tmp",)
     sensitive_paths: tuple = ("/etc/shadow", "/etc/passwd", "/root/.ssh", "/proc/kcore")
-    allowed_executables: tuple = ("/usr/local/bin/python3", "/usr/bin/python3", "python3")
+    # The strace runner starts its venv Python directly or via ld.so (app/analysis.py trace()).
+    allowed_executables: tuple = ("/usr/local/bin/python3", "/usr/bin/python3", "python3",
+                                  "/usr/src/app/.venv/bin/python", "/lib64/ld-linux-x86-64.so.2")
 
 
 def under(path, root):

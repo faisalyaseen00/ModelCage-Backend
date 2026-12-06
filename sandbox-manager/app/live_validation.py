@@ -38,7 +38,7 @@ def main(argv=None):
                         help='New report directory (must not already exist)')
     args = parser.parse_args(argv)
     project = Path(__file__).resolve().parents[1]
-    if not (project / 'tests' / 'test_live_capture_coverage.py').is_file():
+    if not (project / 'tests' / 'test_model_poc.py').is_file():
         parser.error('Run from an editable ModelCage source installation containing tests')
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -46,8 +46,8 @@ def main(argv=None):
                '-q', '-rs', '-p', 'no:cacheprovider', '--junitxml', str(output / 'junit.xml'),
                '--basetemp', str(output / 'artifacts')]
     started = datetime.now(timezone.utc).isoformat()
-    # Inherit the caller's authorized runsc wrapper/root and Docker environment.
-    # No sudo, permission changes, fallback tracer, or skipped-test exemptions.
+    # Real Docker, the strace runner image and the pretrained release (DynaHug-main). No fallback tracer,
+    # no simulated capture, and skipped tests count as failures.
     with (output / 'pytest.log').open('w') as log:
         process = subprocess.Popen(command, cwd=project, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True)
@@ -58,9 +58,8 @@ def main(argv=None):
         returncode = process.wait()
     result = summarize(output / 'junit.xml', returncode)
     result.update(started_at=started, finished_at=datetime.now(timezone.utc).isoformat(),
-                  scope='Controlled pickle-loading workloads, exact syscall counts, process/thread '
-                        'attribution, concurrency, failure paths, cleanup and CSV routing. '
-                        'Not exhaustive syscall or representative ML inference coverage.',
+                  scope='Real strace capture of controlled pickles, artifact storage, container '
+                        'cleanup, classifier scoring of real traces and reproduction of the published test-set results.',
                   command=command)
     (output / 'summary.json').write_text(json.dumps(result, indent=2) + '\n')
     print(f"Validation {'PASSED' if result['validated'] else 'INCOMPLETE/FAILED'}: {output / 'summary.json'}")
