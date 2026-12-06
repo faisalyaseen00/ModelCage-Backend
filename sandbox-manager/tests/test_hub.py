@@ -13,7 +13,7 @@ from app.artifact_metadata import inspect_pickle
 from app.hub import HubCollector, select_checkpoint, validate_hub_model
 from app.modelcage import ModelCage
 from app.policy import MAX_MODEL_BYTES
-from tests.seccheck_fixtures import manager_fixture, ProtocolSession
+from tests.strace_fixtures import FakeTracer
 
 
 def torch_archive(seed=0):
@@ -62,13 +62,13 @@ class FakeHub:
         return value
 
 
-def hub_collector(tmp_path, models, family_limit=20):
+def hub_collector(tmp_path, models, family_limit=20, **options):
     workspace = tmp_path / 'hub'
     workspace.mkdir()
-    manager, runtime = manager_fixture()
-    cage = ModelCage(str(workspace / 'modelcage.sqlite'), manager=manager, capture_factory=ProtocolSession)
+    runtime = FakeTracer()
+    cage = ModelCage(str(workspace / 'modelcage.sqlite'), tracer=runtime)
     client = FakeHub(models)
-    return HubCollector(workspace, cage=cage, client=client, family_limit=family_limit), client, runtime
+    return HubCollector(workspace, cage=cage, client=client, family_limit=family_limit, **options), client, runtime
 
 
 def test_inspector_reads_torch_archive_pickle_without_loading():
@@ -94,7 +94,7 @@ def test_accepts_matching_metadata_and_records_why():
 @pytest.mark.parametrize('overrides, message', [
     (dict(task='image-classification', architecture='ViTForImageClassification'), 'pipeline tag'),
     (dict(architecture='BertModel'), 'no recognised'),
-    (dict(architecture='ViTForImageClassification'), 'Conflicting'),
+    (dict(architecture='ViTForImageClassification'), 'no recognised'),
     (dict(library='timm'), 'not transformers'),
     (dict(gated='auto'), 'gated'),
 ])
@@ -119,8 +119,7 @@ def test_pipeline_runs_checkpoint_in_sandbox_and_registers_it(tmp_path):
     collector, client, runtime = hub_collector(tmp_path, {'org/bert-sst2': (info('org/bert-sst2', payload), payload)})
     results, _ = collector.run_hub(['text_classification'])
     assert [r['status'] for r in results] == ['succeeded']
-    command = runtime.exec_monitored.call_args.args[1]
-    assert command[-1].endswith('/model.bin')
+    assert runtime.calls[-1] == (payload, '.bin')
     with sqlite3.connect(collector.workspace / 'registry.sqlite') as db:
         sha, category, family, status, details = db.execute(
             'SELECT sha256, category, family, status, details FROM models').fetchone()
@@ -164,7 +163,7 @@ def test_tampered_download_fails_closed(tmp_path):
     collector, client, runtime = hub_collector(tmp_path, {'org/bert': (listed, torch_archive(9))})
     results, _ = collector.run_hub(['text_classification'])
     assert results[0]['status'] == 'rejected' and 'do not match' in results[0]['reason']
-    runtime.exec_monitored.assert_not_called()
+    assert not runtime.calls
 
 
 def test_stops_after_per_category_successes(tmp_path):
@@ -185,7 +184,24 @@ def test_downloaded_model_is_kept_in_category_folder(tmp_path):
     assert not (folder / 'pytorch_model.bin').stat().st_mode & 0o222
     record = json.loads((folder / 'model.json').read_text())
     assert record['status'] == 'succeeded' and record['sha256'] == hashlib.sha256(payload).hexdigest()
-    assert record['raw_events'] == f"data/raw/text_classification/{results[0]['analysis_id']}.jsonl"
+    assert record['raw_events'] == f"data/raw/text_classification/{results[0]['analysis_id']}_logs.log"
+    assert (collector.workspace / record['count_log']).is_file() and (collector.workspace / record['features']).is_file()
+
+
+def test_discard_checkpoints_deletes_bytes_but_keeps_trace_and_dedup(tmp_path):
+    payload = torch_archive()
+    digest = hashlib.sha256(payload).hexdigest()
+    models = {'org/bert-sst2': (info('org/bert-sst2', payload), payload),
+              'org/copy': (info('org/copy', payload), payload)}
+    collector, client, _ = hub_collector(tmp_path, models, discard_checkpoints=True)
+    results, _ = collector.run_hub(['text_classification'])
+    assert [r['status'] for r in results] == ['succeeded', 'duplicate'] and client.downloads == ['org/bert-sst2']
+    folder = collector.workspace / 'models' / 'text_classification' / 'org__bert-sst2'
+    assert not (folder / 'pytorch_model.bin').exists()
+    assert not (collector.workspace / 'quarantine' / f'{digest}.pkl').exists()
+    record = json.loads((folder / 'model.json').read_text())
+    assert record['checkpoint_discarded'] is True and record['sha256'] == digest and record['revision']
+    assert (collector.workspace / record['count_log']).is_file() and (collector.workspace / record['features']).is_file()
 
 
 def test_rejected_model_gets_no_folder(tmp_path):

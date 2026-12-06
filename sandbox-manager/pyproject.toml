@@ -5,22 +5,22 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "modelcage"
 version = "0.1.0"
-description = "Sandbox manager for model execution environments"
+description = "Strace-based dynamic analysis, datasets and One-Class SVM detection for pickle models"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 authors = [{ name = "ModelCage" }]
 license = { text = "MIT" }
-dependencies = ["docker>=7.1,<8", "protobuf>=6.31.1,<7"]
+dependencies = ["docker>=7.1,<8", "scikit-learn==1.7.1", "numpy==2.2.6", "joblib==1.5.2", "pandas==2.3.3", "pyarrow>=17,<22"]
 
 [tool.setuptools]
 package-dir = {"modelcage" = "app"}
-packages = ["modelcage", "modelcage.seccheck_proto"]
+packages = ["modelcage"]
 
 [tool.setuptools.package-data]
-"modelcage.seccheck_proto" = ["*.proto", "*.md"]
+"modelcage" = ["syscalls.txt", "THIRD_PARTY_LICENSE"]
 
 [tool.pytest.ini_options]
 markers = [
-    "integration: requires a real Docker daemon, runsc and local runner image",
+    "integration: requires a real Docker daemon, the strace runner image and the pretrained release (DynaHug-main)",
     "network: requires permission to bind a localhost HTTP socket",
 ]

@@ -1,3 +1,8 @@
 docker>=7.1,<8
 pytest>=8.0,<9
-protobuf>=6.31.1,<7
+# Classifier training stack (same versions as the pretrained release's uv.lock)
+scikit-learn==1.7.1
+numpy==2.2.6
+joblib==1.5.2
+pandas==2.3.3
+pyarrow>=17,<22

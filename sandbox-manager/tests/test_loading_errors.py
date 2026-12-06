@@ -2,22 +2,17 @@ import json
 import csv
 import pickle
 
-from app.docker_runtime import DockerExecutionResult
 from app.model_runner import loading_failure
 from app.modelcage import ModelCage
-from tests.seccheck_fixtures import manager_fixture, ProtocolSession
+from tests.strace_fixtures import FakeTracer
 
 
 ERROR = "AttributeError: Can't get attribute 'GPTLanguageModel' on <module '__main__' from '/tmp/runner.py'>"
 
 
 def test_missing_class_reason_is_saved_without_discarding_capture(tmp_path):
-    manager, runtime = manager_fixture()
-    def execute(*args, instrumentation, **kwargs):
-        instrumentation.capture()
-        return DockerExecutionResult(1, ERROR)
-    runtime.exec_monitored.side_effect = execute
-    cage = ModelCage(tmp_path / 'modelcage.sqlite', manager=manager, capture_factory=ProtocolSession)
+    tracer = FakeTracer(exit_code=1, output=ERROR)
+    cage = ModelCage(tmp_path / 'modelcage.sqlite', tracer=tracer)
     source = tmp_path / 'model.pkl'; source.write_bytes(pickle.dumps(1))
     result = cage.execute_model(source, 'text_generation')
     state = cage.events.snapshot(result.execution_id)
@@ -40,7 +35,7 @@ def test_missing_class_reason_is_saved_without_discarding_capture(tmp_path):
         assert len(list(csv.DictReader(stream))) == 1
     with (cage.policy_store.root / 'training' / 'text_generation.csv').open() as stream:
         assert list(csv.DictReader(stream)) == []
-    runtime.remove_container.assert_called_once()
+    assert len(tracer.calls) == 1
 
 
 def test_loading_diagnostics_are_bounded_and_do_not_echo_arbitrary_output():

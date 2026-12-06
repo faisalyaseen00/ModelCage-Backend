@@ -11,7 +11,7 @@ from app.collection import Collector, validate_candidate
 from app.datasets import DatasetBuilder, CATEGORIES, SYSCALLS, PROFILE, DATASET_FIELDS
 from app.modelcage import ModelCage
 from app.quarantine import QuarantineStore
-from tests.seccheck_fixtures import manager_fixture, ProtocolSession
+from tests.strace_fixtures import FakeTracer
 
 
 def candidate(path, **extra):
@@ -23,9 +23,9 @@ def candidate(path, **extra):
 def setup_collector(tmp_path, family_limit=20):
     workspace = tmp_path / 'collection'
     workspace.mkdir()
-    manager, runtime = manager_fixture()
-    cage = ModelCage(str(workspace / 'modelcage.sqlite'), manager=manager, capture_factory=ProtocolSession)
-    return Collector(workspace, cage=cage, family_limit=family_limit), runtime
+    tracer = FakeTracer()
+    cage = ModelCage(str(workspace / 'modelcage.sqlite'), tracer=tracer)
+    return Collector(workspace, cage=cage, family_limit=family_limit), tracer
 
 
 def test_collection_exports_fixed_counts_normalization_and_metadata(tmp_path):
@@ -39,7 +39,7 @@ def test_collection_exports_fixed_counts_normalization_and_metadata(tmp_path):
     counts = list(csv.DictReader((output / 'text_generation.csv').open()))
     normalized = list(csv.DictReader((output / 'text_generation.normalized.csv').open()))
     assert len(counts) == 1 and counts[0]['openat'] == '1'
-    assert counts[0]['read'] == '0'
+    assert counts[0]['read'] == '1' and counts[0]['connect'] == '0'
     assert sum(float(normalized[0][name]) for name in SYSCALLS) == 1
     assert list(counts[0]) == DATASET_FIELDS
     meta = list(csv.DictReader((output / 'metadata.csv').open()))[0]
@@ -53,7 +53,7 @@ def test_collection_exports_fixed_counts_normalization_and_metadata(tmp_path):
     assert before == (output / 'text_generation.csv').read_bytes()
     result, _ = collector.run(manifest)
     assert result[0]['status'] == 'duplicate'
-    runtime.exec_monitored.assert_called_once()
+    assert len(runtime.calls) == 1
 
 
 def test_collection_dedup_uses_bytes_across_names_and_same_name_revisions(tmp_path):
@@ -70,7 +70,7 @@ def test_collection_dedup_uses_bytes_across_names_and_same_name_revisions(tmp_pa
     manifest.write_text(json.dumps([candidate(source)]))
     results, _ = collector.run(manifest)
     assert results[0]['status'] == 'succeeded' and results[0]['sha256'] != expected
-    assert runtime.exec_monitored.call_count == 2
+    assert len(runtime.calls) == 2
 
 
 def test_reject_unreviewed_and_continue_then_apply_quota(tmp_path):
@@ -85,14 +85,13 @@ def test_reject_unreviewed_and_continue_then_apply_quota(tmp_path):
     manifest.write_text(json.dumps(sources))
     results, _ = collector.run(manifest)
     assert [r['status'] for r in results] == ['rejected', 'succeeded', 'quota_skipped']
-    runtime.exec_monitored.assert_called_once()
+    assert len(runtime.calls) == 1
 
 
 @pytest.mark.parametrize('field,value,reason', [
     ('status', 'failed', 'execution_not_successful'),
     ('capture_status', 'partial', 'capture_incomplete'),
-    ('reported_losses', None, 'losses_unknown_or_nonzero'),
-    ('reported_losses', 1, 'losses_unknown_or_nonzero'),
+    ('event_source', 'gvisor_seccheck', 'not_strace_capture'),
     ('model_sha256', None, 'hashing_paused_or_missing'),
     ('execution_profile', 'inference-v1', 'unsupported_profile'),
     ('cleanup_status', 'failed', 'cleanup_incomplete'),
@@ -114,12 +113,12 @@ def test_ineligible_runs_remain_only_in_metadata(tmp_path, field, value, reason)
 def test_category_conflict_and_hash_mismatch_never_execute(tmp_path):
     collector, runtime = setup_collector(tmp_path)
     source = tmp_path / 'model.pkl'; source.write_bytes(pickle.dumps(1))
-    bad = candidate(source); bad['category_evidence']['task'] = 'image_classification'
+    bad = candidate(source); bad['category_evidence']['task'] = 'feature_extraction'
     mismatched = candidate(source, sha256='0' * 64)
     manifest = tmp_path / 'manifest.json'; manifest.write_text(json.dumps([bad, mismatched]))
     results, _ = collector.run(manifest)
     assert [r['status'] for r in results] == ['rejected', 'rejected']
-    runtime.exec_monitored.assert_not_called()
+    assert not runtime.calls
 
 
 def test_remote_candidates_are_rejected(tmp_path):
@@ -132,12 +131,12 @@ def test_failed_model_recorded_and_retry_is_explicit(tmp_path):
     collector, runtime = setup_collector(tmp_path)
     source = tmp_path / 'model.pkl'; source.write_bytes(pickle.dumps(1))
     manifest = tmp_path / 'manifest.json'; manifest.write_text(json.dumps([candidate(source)]))
-    runtime.stage_files.side_effect = RuntimeError('staging failed')
+    runtime.error = RuntimeError('staging failed')
     results, _ = collector.run(manifest)
     assert results[0]['status'] == 'failed'
     results, _ = collector.run(manifest)
     assert results[0]['status'] == 'duplicate'
-    runtime.stage_files.side_effect = None
+    runtime.error = None
     results, output = collector.run(manifest, retry_failed=True)
     assert results[0]['status'] == 'succeeded'
     assert len(list(csv.DictReader((output / 'metadata.csv').open()))) == 2
@@ -150,8 +149,7 @@ def test_empty_dataset_has_all_three_headers(tmp_path):
 
 
 def test_manual_upload_with_hashing_paused_still_exports_features(tmp_path):
-    manager, runtime = manager_fixture()
-    cage = ModelCage(str(tmp_path / 'manual.sqlite'), manager=manager, capture_factory=ProtocolSession)
+    cage = ModelCage(str(tmp_path / 'manual.sqlite'), tracer=FakeTracer())
     cage.quarantine = QuarantineStore(tmp_path / 'quarantine', hashing_enabled=False)
     source = tmp_path / 'uploaded.pkl'; source.write_bytes(pickle.dumps(1))
     result = cage.execute_model(source, 'text_classification', original_filename='user-model.pkl')
@@ -160,7 +158,7 @@ def test_manual_upload_with_hashing_paused_still_exports_features(tmp_path):
     assert rows[0]['openat'] == '1' and rows[0]['connect'] == '0'
     assert list(rows[0]) == DATASET_FIELDS
     normalized = list(csv.DictReader(StringIO(builder.analysis_csv(result.execution_id, normalized=True))))
-    assert normalized[0]['openat'] == '1.0'
+    assert normalized[0]['openat'] == '0.25'
     outputs = builder.render()
     assert list(csv.DictReader(StringIO(outputs['text_classification.csv']))) == []
     meta = list(csv.DictReader(StringIO(outputs['metadata.csv'])))[0]
@@ -169,8 +167,7 @@ def test_manual_upload_with_hashing_paused_still_exports_features(tmp_path):
 
 
 def test_backend_auto_routes_all_categories_and_retains_prior_rows(tmp_path):
-    manager, runtime = manager_fixture()
-    cage = ModelCage(str(tmp_path / 'manual.sqlite'), manager=manager, capture_factory=ProtocolSession)
+    cage = ModelCage(str(tmp_path / 'manual.sqlite'), tracer=FakeTracer())
     source = tmp_path / 'upload.pkl'
     for category in CATEGORIES:
         source.write_bytes(pickle.dumps(category))
@@ -182,7 +179,7 @@ def test_backend_auto_routes_all_categories_and_retains_prior_rows(tmp_path):
         rows = list(csv.DictReader((root / 'features' / f'{category}.csv').open()))
         assert len(rows) == (2 if category == 'text_generation' else 1)
         assert len({r['analysis_id'] for r in rows}) == len(rows)
-        assert all(row['openat'] == '1' and row['read'] == '0' for row in rows)
+        assert all(row['openat'] == '1' and row['connect'] == '0' for row in rows)
     metadata = list(csv.DictReader((root / 'metadata.csv').open()))
     assert len(metadata) == 4
     assert all(m['feature_row_included'] == 'True' for m in metadata)
@@ -213,8 +210,7 @@ def test_unreadable_metadata_does_not_overwrite_existing_csv(tmp_path, monkeypat
 
 
 def test_datasets_contains_real_measurement_frequencies_while_hashing_paused(tmp_path):
-    manager, runtime = manager_fixture()
-    cage = ModelCage(str(tmp_path / 'manual.sqlite'), manager=manager, capture_factory=ProtocolSession)
+    cage = ModelCage(str(tmp_path / 'manual.sqlite'), tracer=FakeTracer())
     cage.quarantine = QuarantineStore(tmp_path / 'quarantine', hashing_enabled=False)
     source = tmp_path / 'model.pkl'; source.write_bytes(pickle.dumps(1))
     cage.execute_model(source, 'text_generation')
@@ -222,14 +218,13 @@ def test_datasets_contains_real_measurement_frequencies_while_hashing_paused(tmp
     rows = list(csv.DictReader((root / 'datasets' / 'text_generation.csv').open()))
     normalized = list(csv.DictReader((root / 'datasets' / 'text_generation.normalized.csv').open()))
     assert len(rows) == len(normalized) == 1
-    assert rows[0]['openat'] == '1' and normalized[0]['openat'] == '1.0'
+    assert rows[0]['openat'] == '1' and normalized[0]['openat'] == '0.25'
     assert rows[0]['connect'] == '0' and normalized[0]['connect'] == '0.0'
     assert list(csv.DictReader((root / 'training' / 'text_generation.csv').open())) == []
 
 
 def test_uploaded_family_and_model_columns_match_dataset_layout(tmp_path):
-    manager, _ = manager_fixture()
-    cage = ModelCage(str(tmp_path / 'manual.sqlite'), manager=manager, capture_factory=ProtocolSession)
+    cage = ModelCage(str(tmp_path / 'manual.sqlite'), tracer=FakeTracer())
     source = tmp_path / 'model.pkl'; source.write_bytes(pickle.dumps(1))
     cage.execute_model(source, 'text_generation', original_filename='example.pkl', manifest={'family': 'GPT'})
     with (cage.policy_store.root / 'datasets' / 'text_generation.csv').open() as stream:

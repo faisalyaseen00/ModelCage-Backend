@@ -10,7 +10,6 @@ from app.categories import identify_category
 HEADS = [
     ('GPT2LMHeadModel', 'text_generation'),
     ('BertForSequenceClassification', 'text_classification'),
-    ('ViTForImageClassification', 'image_classification'),
 ]
 
 
@@ -50,9 +49,9 @@ def test_embedded_config_is_read_without_model_dependencies(protocol):
     assert result.metadata['family'] == 'bert'
 
 
-def test_torchvision_image_classifier_is_recognized():
+def test_torchvision_image_classifier_is_unsupported():
     result = identify_category(instance('torchvision.models.resnet', 'ResNet'))
-    assert result.task_category == 'image_classification'
+    assert result.task_category is None and result.validation_status == 'unsupported'
 
 
 def test_sklearn_text_pipeline_needs_vectorizer_and_classifier():
@@ -71,7 +70,7 @@ def test_sklearn_text_pipeline_needs_vectorizer_and_classifier():
 @pytest.mark.parametrize('metadata,category', [
     ({'architectures': ['GPT2LMHeadModel']}, 'text_generation'),
     ({'config': {'architectures': ['BertForSequenceClassification']}}, 'text_classification'),
-    ({'pipeline_tag': 'image-classification'}, 'image_classification'),
+    ({'pipeline_tag': 'feature-extraction'}, 'feature_extraction'),
 ])
 def test_optional_model_metadata_resolves_custom_artifact(metadata, category):
     result = identify_category(pickle.dumps({'opaque_weights': [1, 2]}), manifest=metadata)
@@ -104,7 +103,7 @@ def test_conflicting_metadata_does_not_override_artifact(manifest):
 
 
 def test_explicit_legacy_category_cannot_override_detected_task():
-    result = identify_category(instance('transformers', 'GPT2LMHeadModel'), 'image_classification')
+    result = identify_category(instance('transformers', 'GPT2LMHeadModel'), 'feature_extraction')
     assert result.validation_status == 'conflict'
 
 
