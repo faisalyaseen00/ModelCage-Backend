@@ -32,3 +32,49 @@ def parse_counts(text):
         if parts[3].isdigit() and _NAME.fullmatch(parts[-1]):
             counts[parts[-1]] = int(parts[3])
     return counts
+
+def parse_log(text):
+    """Full ``strace -f`` log -> list of (pid, syscall, arguments, return value)."""
+    calls = []
+    for line in text.splitlines():
+        match = _LINE.match(line.strip())
+        if not match:
+            continue  # signals, exits and "<... resumed>" lines carry no new call
+        result = _RESULT.search(match[3])
+        calls.append((int(match[1]), match[2], match[3][:512], result[1][:128] if result else None))
+    return calls
+
+
+def ngrams(sequence, n):
+    return Counter(tuple(sequence[i:i + n]) for i in range(len(sequence) - n + 1))
+
+
+def sequences(calls, n=2):
+    """Reference parse_strace_seq: syscall n-grams and P1/P2-renamed process n-grams."""
+    names, processes, pids = [], [], {}
+    for pid, name, _, _ in calls:
+        names.append(name)
+        processes.append((pids.setdefault(pid, f'P{len(pids) + 1}'), name))
+    if len(names) < n:
+        return Counter(), Counter()
+    return ngrams(names, n), ngrams(processes, n)
+
+
+def feature_row(counts, calls, n=2):
+    """One training-table row: raw counts plus seq_* and proc_seq_* columns."""
+    row = dict(counts)
+    syscall_grams, process_grams = sequences(calls, n)
+    row.update({'seq_' + '_'.join(gram): count for gram, count in syscall_grams.items()})
+    row.update({'proc_seq_' + '_'.join(f'{p}:{s}' for p, s in gram): count
+                for gram, count in process_grams.items()})
+    return row
+
+
+_FLAGS = {'O_WRONLY': 1, 'O_RDWR': 2, 'O_CREAT': 0x40, 'O_TRUNC': 0x200, 'O_APPEND': 0x400}
+_PROT = {'PROT_READ': 1, 'PROT_WRITE': 2, 'PROT_EXEC': 4}
+_QUOTED = re.compile(r'"((?:\\.|[^"\\])*)"')
+_IP = re.compile(r'inet_(?:addr|pton)\((?:AF_INET6?, )?"([^"]+)"\)')
+
+
+def _bits(text, table):
+    return sum(value for name, value in table.items() if re.search(rf'\b{name}\b', text))
