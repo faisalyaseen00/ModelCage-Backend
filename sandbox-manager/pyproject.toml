@@ -21,6 +21,6 @@ packages = ["modelcage"]
 
 [tool.pytest.ini_options]
 markers = [
-    "integration: requires a real Docker daemon, the strace runner image and the pretrained release (DynaHug-main)",
+    "integration: requires a real Docker daemon, the strace runner image and the pretrained release (pretrained/)",
     "network: requires permission to bind a localhost HTTP socket",
 ]

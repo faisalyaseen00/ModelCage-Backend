@@ -9,9 +9,8 @@ no-new-privileges, nobody user, memory and PID limits).
 Classifier pickles (the 1,000+ pretrained research models and ModelCage's own) are
 loaded only inside a separate disposable runsc container, never on the host.
 
-The pretrained research release (DynaHug, MIT licence: see THIRD_PARTY_LICENSE) is
-read from ``MODELCAGE_PRETRAINED_HOME`` (default: the ``DynaHug-main`` download next
-to this repository). Its code must match the pinned hashes below; its
+The pretrained research release (MIT licence: see THIRD_PARTY_LICENSE) is read from
+``MODELCAGE_PRETRAINED_HOME`` (default: the ``pretrained/`` folder in this repository). Its code must match the pinned hashes below; its
 ``classifier/models`` and ``classifier/data`` folders are used as they are.
 """
 import argparse
@@ -34,12 +33,9 @@ from .quarantine import QuarantineStore
 from . import risk, strace_features
 
 ROOT = Path(__file__).resolve().parents[1]
-# DYNAHUG_HOME is still read so older shell setups keep working.
 # Default: the trimmed copy inside this repo (pretrained/: pinned code, the 95 live-usable
-# final classifiers, and the data tables evaluate/train read). Falls back to the full download.
-UPSTREAM = Path(os.environ.get('MODELCAGE_PRETRAINED_HOME') or os.environ.get('DYNAHUG_HOME')
-                or next((p for p in (ROOT / 'pretrained', ROOT.parent.parent / 'DynaHug-main') if p.is_dir()),
-                        ROOT / 'pretrained')).resolve()
+# final classifiers, and the data tables evaluate/train read).
+UPSTREAM = Path(os.environ.get('MODELCAGE_PRETRAINED_HOME') or ROOT / 'pretrained').resolve()
 # Pinned release 8815158 of the pretrained research code. Anything else is refused.
 COMMIT = '881515851129227b253abe6e4a65242501b4458f'
 PINNED = {
@@ -51,9 +47,8 @@ PINNED = {
     '.python-version': '7a41a41354ab8049091ef1a00253ca00567f5a1d3f9aef5502c0b4b5ce9ae707',
     'classifier/syscalls.txt': 'ffec4153198c516295c81b17231123749ab7bb6c440b850d0ee33820a1e82e1c',
 }
-# The volume keeps its original name: Docker cannot rename a volume, and copying
-# the 7.6 GB locked environment would change nothing inside it.
-IMAGE, VOLUME = 'modelcage-strace-runner:v2', 'dynahug-venv'
+# The volume holds the 7.6 GB locked Python environment of the pretrained release.
+IMAGE, VOLUME = 'modelcage-strace-runner:v2', 'modelcage-venv'
 APP, PYTHON = '/usr/src/app', '/usr/src/app/.venv/bin/python'
 TIMEOUT = 120  # seconds, as in the reference analysis.py
 TAGS = {'text_generation': 'text-generation', 'text_classification': 'text-classification',
@@ -65,19 +60,16 @@ DEFAULT_MODELS = {
     'feature_extraction': 'feature-extraction/2000_benign_data_presence_frequency_best/OneClassSVM/params-gamma_0.1_kernel_rbf_nu_0.01',
 }
 MODELS = {category: f'pretrained:{path}' for category, path in DEFAULT_MODELS.items()}
-# Ids saved before the rename used this prefix; they are still accepted.
-LEGACY_SOURCES = {'dynahug': 'pretrained'}
 MODEL_FILES = ('vectorizer.pkl', 'scaler.pkl', 'oneclass_svm_model.pkl')
-# Inside the classifier container. IMAGE_DIR is baked into the frozen v2 runner
-# image; renaming it would need a rebuild, which can change syscall profiles.
-IMAGE_DIR = '/opt/dynahug'
+# Inside the classifier container (baked into the v2 runner image).
+IMAGE_DIR = '/opt/pretrained'
 MOUNTS = {'pretrained': IMAGE_DIR + '/models', 'modelcage': '/opt/modelcage/models'}
 DATA_MOUNT = IMAGE_DIR + '/data'
 # Reference svm.py setup_eval_dataset: (file, row limit, label). 'internal' rows are
 # benign when listed in the matching benign-only file, else malicious.
 EVAL_SETS = {
     'text-generation': [
-        ('Internal test set', 'DynaHug_internal_test_set_text-generation.csv', None, 'internal'),
+        ('Internal test set', 'internal_test_set_text-generation.csv', None, 'internal'),
         ('HF benign test (2025)', 'new_2025_test_set_benign_syscall_counts_text-generation.parquet', None, 'benign'),
         ('MALHUG real', 'new_malicious_syscall_counts_text-generation.parquet', None, 'malicious'),
         ('MALHUG injected', 'new_MALHUG_injected_malicious_syscall_counts_text-generation.parquet', 1000, 'malicious'),
@@ -85,20 +77,20 @@ EVAL_SETS = {
         ('PickleBall malicious', 'new_pklball_mal_malicious_syscall_counts_text-generation.csv', None, 'malicious'),
         ('HF wild malicious', 'new_HF_wild_mal_text-generation.csv', None, 'malicious')],
     'text-classification': [
-        ('Internal test set', 'DynaHug_internal_test_set_text-classification.csv', None, 'internal'),
+        ('Internal test set', 'internal_test_set_text-classification.csv', None, 'internal'),
         ('HF benign test (2025)', 'new_2025_test_set_benign_syscall_counts_text-classification.parquet', 2004, 'benign'),
         ('MALHUG real', 'new_MALHUG_tc_malicious_syscall_counts_text-classification.parquet', None, 'malicious'),
         ('MALHUG injected', 'new_MALHUG_injected_malicious_syscall_counts_text-classification.parquet', 1000, 'malicious'),
         ('PyPI injected', 'new_pypi_injected_malicious_syscall_counts_text-classification.parquet', 1000, 'malicious'),
         ('PickleBall malicious', 'new_pklball_malicious_syscall_counts_text-classification.parquet', None, 'malicious')],
     'feature-extraction': [
-        ('Internal test set', 'DynaHug_internal_test_set_feature-extraction.csv', None, 'internal'),
+        ('Internal test set', 'internal_test_set_feature-extraction.csv', None, 'internal'),
         ('HF benign test (2025)', '2025_Benign_test_set_benign_syscall_counts_feature-extraction.parquet', 2001, 'benign'),
         ('PickleBall benign', '16_Pickleball_ben_benign_syscall_counts_feature-extraction.parquet', None, 'benign'),
         ('MALHUG real', '17_MALHUG_malicious_syscall_counts_feature-extraction.parquet', None, 'malicious'),
         ('MALHUG injected', '1000_MALHUG_injected_malicious_syscall_counts_feature-extraction.parquet', 1000, 'malicious'),
         ('PyPI injected', '1000_PyPI_injected_malicious_syscall_counts_feature-extraction.parquet', 1000, 'malicious')],
-    'all': [('Internal test set', 'DynaHug_internal_test_set_all.csv', None, 'internal')],
+    'all': [('Internal test set', 'internal_test_set_all.csv', None, 'internal')],
 }
 # Traces were collected on 4 vCPUs; thread counts are part of the feature vector.
 HARDENING = dict(network_mode='none', read_only=True, cap_drop=['ALL'], privileged=False,
@@ -201,9 +193,8 @@ parse_counts = strace_features.parse_counts
 
 
 def normalize_id(ident):
-    """Map a pre-rename id ('dynahug:<path>') to its current form."""
-    source, sep, path = ident.partition(':')
-    return f'{LEGACY_SOURCES.get(source, source)}{sep}{path}'
+    """Strip surrounding whitespace from a classifier id."""
+    return ident.strip()
 
 
 def describe(ident):
@@ -238,7 +229,7 @@ def check_upstream(root=UPSTREAM):
     """Pretrained release code must be the pinned version; models/data are used as they are."""
     if not root.is_dir():
         raise AnalysisError(f'Pretrained release not found at {root}. '
-                            'Set MODELCAGE_PRETRAINED_HOME to the DynaHug-main folder.')
+                            'Set MODELCAGE_PRETRAINED_HOME to the pretrained release folder.')
     for name, digest in PINNED.items():
         path = root / name
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
@@ -418,7 +409,6 @@ class DynamicAnalyzer:
             report = json.loads((self.workspace / 'calibration.json').read_text())
         except (OSError, ValueError):
             return {}
-        # Files written before the rename use 'dynahug:' ids.
         report['scores'] = {normalize_id(k): v for k, v in report.get('scores', {}).items()}
         report['calibrated_models'] = [normalize_id(k) for k in report.get('calibrated_models', [])]
         return report

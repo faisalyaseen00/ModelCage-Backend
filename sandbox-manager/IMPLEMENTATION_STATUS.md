@@ -43,16 +43,17 @@ Not built: opcode (static) features for the hybrid/static pretrained classifiers
 SHAP explanations, detection rules, risk
 scoring, parallel workers, inference-time capture.
 
-## Rename (2026-12-05)
+## Scope and next phase
 
-ModelCage's own code no longer uses the DynaHug name: `app/dynahug.py` →
-`app/analysis.py` (`DynamicAnalyzer`, `AnalysisError`, CLI `python -m modelcage.analysis`),
-classifier ids `dynahug:` → `pretrained:`, image tag `modelcage-strace-runner:v2`
-(same image), profile `modelcage-strace-881515`, scans in `data/scans/`. Old ids
-and the old profile name are still accepted. The name stays only where it refers
-to the external release: `DynaHug-main`, its data file names, the MIT licence
-(`app/THIRD_PARTY_LICENSE`), the `dynahug-venv` volume, and `/opt/dynahug` inside
-the frozen image.
+**Current scope.** ModelCage currently performs **dynamic analysis only** (strace
+capture + One-Class SVM). **Static analysis** (pickle-opcode features, comparison
+with static scanners) and **network analysis** are **not done yet; they are the next
+phase.** Today the sandbox simply has no network, and the risk score only does a basic
+pickle-import check. The detector has been **tested on 400 models per category**
+(internal test set: 200 benign + 200 malicious).
+
+Naming: classifier ids are `pretrained:<path>`, image `modelcage-strace-runner:v2`,
+volume `modelcage-venv`, profile `modelcage-strace-881515`, scans in `data/scans/`.
 
 ## Earlier work that is still in place
 

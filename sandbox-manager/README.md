@@ -6,6 +6,13 @@ ModelCage loads an untrusted model file in a disposable container, records every
 system call of the load with **strace**, and turns the trace into the same feature
 row the pretrained research classifiers use, so they can score that row.
 
+> **Current scope.** ModelCage currently performs **dynamic analysis only** (strace
+> capture + One-Class SVM). **Static analysis** (pickle-opcode features, comparison
+> with static scanners) and **network analysis** are **not done yet; they are the next
+> phase.** Today the sandbox simply has no network, and the risk score only does a basic
+> pickle-import check. The detector has been **tested on 400 models per category**
+> (internal test set: 200 benign + 200 malicious).
+
 ```text
 model file ─► quarantine ─► category check (symbolic, no unpickling on host)
      ▼
@@ -25,7 +32,7 @@ model file ─► quarantine ─► category check (symbolic, no unpickling on h
 - Timeout 120 s per run. `EXECUTION_PROFILE = "modelcage-strace-881515"` (`app/policy.py`).
 - No sudo: a user in the `docker` group is enough. runsc must be installed as a
   Docker runtime for classifier scoring.
-- The pretrained research release (DynaHug, MIT licence) is read from `../../DynaHug-main` (override with `MODELCAGE_PRETRAINED_HOME`) and
+- The pretrained research release (MIT licence) is read from `pretrained/` (override with `MODELCAGE_PRETRAINED_HOME`) and
   checked against SHA-256 pins before use.
 
 Details, commands and verdict rules: [docs/pretrained-classifiers.md](docs/pretrained-classifiers.md).
@@ -39,7 +46,7 @@ Use Python 3.11 or 3.12 (3.13 removes the `cgi` upload parser).
 cd sandbox-manager
 .venv/bin/pip install -r requirements.txt
 .venv/bin/pip install -e .
-.venv/bin/python -m modelcage.analysis setup      # builds modelcage-strace-runner:v2 and the dynahug-venv volume
+.venv/bin/python -m modelcage.analysis setup      # builds modelcage-strace-runner:v2 and the modelcage-venv volume
 .venv/bin/python -m modelcage.web                # http://127.0.0.1:8080
 ```
 

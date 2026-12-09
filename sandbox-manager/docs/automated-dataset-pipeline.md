@@ -42,7 +42,7 @@ encoder counts only together with the `feature-extraction` pipeline tag.
 | Docker, usable by your user (docker group) | `docker info` |
 | runsc registered as a Docker runtime (classifier scoring only) | `docker info --format '{{json .Runtimes}}'` |
 | Python 3.11 or 3.12 venv | `.venv/bin/python --version` |
-| `DynaHug-main` next to the repo, or `MODELCAGE_PRETRAINED_HOME` | `ls ../../DynaHug-main` |
+| `pretrained/` in this repo, or `MODELCAGE_PRETRAINED_HOME` | `ls pretrained` |
 | Internet on the host | only the host downloads; containers are offline |
 
 ```bash
@@ -52,7 +52,7 @@ encoder counts only together with the `feature-extraction` pipeline tag.
 ```
 
 `setup` checks the pinned file hashes of the pretrained release, builds `modelcage-strace-runner:v2`
-(`python:3.10.12-slim` + strace) and fills the `dynahug-venv` volume from
+(`python:3.10.12-slim` + strace) and fills the `modelcage-venv` volume from
 the pinned `uv.lock` if it is missing. No sudo is needed.
 
 Optional: `HF_TOKEN` if Hugging Face rate-limits anonymous requests.
@@ -170,7 +170,7 @@ unpickles or loads a model; category inspection is symbolic only.
 | Root filesystem | read-only; private `/tmp` tmpfs |
 | Privileges | all capabilities dropped, `no-new-privileges`, user `nobody` |
 | Memory / PIDs / CPUs | 4 GiB / 256 / CPUs 0-3 pinned |
-| Mounts | only the `dynahug-venv` volume, read-only |
+| Mounts | only the `modelcage-venv` volume, read-only |
 
 The container's settings are read back from Docker before the model is
 staged; any mismatch removes it without running the model. Containers are
@@ -256,7 +256,7 @@ benignness". Review the registry before training on them.
 
 | Symptom | Cause and fix |
 |---|---|
-| `Pretrained release not found` / `differs from pinned release` | Set `MODELCAGE_PRETRAINED_HOME`, or restore the pinned `DynaHug-main` files |
+| `Pretrained release not found` / `differs from pinned release` | Set `MODELCAGE_PRETRAINED_HOME`, or restore the pinned `pretrained/` files |
 | Dashboard says runner unavailable | Docker not reachable by your user, or run `python -m modelcage.analysis setup` |
 | `failed` with a missing class or dependency | The checkpoint needs code not in the pinned environment; the outcome is recorded |
 | Many `timed_out` | Large checkpoints; the 120 s limit matches the training data and changing it breaks compatibility |
@@ -270,7 +270,7 @@ benignness". Review the registry before training on them.
 
 | Setting | Where | Value |
 |---|---|---|
-| `IMAGE`, `VOLUME` | `app/analysis.py` | `modelcage-strace-runner:v2`, `dynahug-venv` |
+| `IMAGE`, `VOLUME` | `app/analysis.py` | `modelcage-strace-runner:v2`, `modelcage-venv` |
 | `TIMEOUT` | `app/analysis.py` | 120 s |
 | `HARDENING` | `app/analysis.py` | container limits above |
 | `EXECUTION_PROFILE` | `app/policy.py` | `modelcage-strace-881515` |
@@ -284,6 +284,8 @@ Changing the runner image or its libraries changes syscall profiles: bump
 
 ## 10. Limitations
 
+- Static analysis and network analysis are not done yet (next phase).
+- Detector tested on 400 models per category (internal test set: 200 benign + 200 malicious).
 - Loading only; no inference-time behaviour.
 - Single-file `pytorch_model.bin` from Transformers repositories only.
 - One model at a time; no parallel workers.
