@@ -1,4 +1,4 @@
-"""strace parsing and feature rows (adapted from the DynaHug research code,
+"""strace parsing and feature rows (adapted from the pretrained research code,
 src/strace_analyzer.py, MIT licence: see THIRD_PARTY_LICENSE).
 
 Two strace runs are made per model, exactly as the reference pipeline does:

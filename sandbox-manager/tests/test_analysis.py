@@ -88,7 +88,7 @@ def test_catalog_lists_every_complete_model_and_flags_hybrid(tmp_path):
     items = item.catalog('text_generation')
     assert [i['usable'] for i in items] == [False, True]
     assert len(item.catalog(include_folds=True)) == 3
-    assert item.resolve(items[1]['id']).startswith('/opt/dynahug/models/text-generation/')
+    assert item.resolve(items[1]['id']).startswith('/opt/pretrained/models/text-generation/')
     with pytest.raises(AnalysisError):
         item.resolve('pretrained:../../etc')
 
@@ -100,10 +100,10 @@ def test_describe_reads_ngram_and_classifier():
 
 @pytest.mark.integration
 def test_live_paper_models_reproduce_published_internal_test_set():
-    """Real runsc container + DynaHug-main data: published metrics must be reproduced."""
+    """Real runsc container + pretrained release data: published metrics must be reproduced."""
     from app.analysis import MODELS, UPSTREAM
     if not (UPSTREAM / 'classifier' / 'data').is_dir():
-        pytest.skip('DynaHug-main classifier/data not present')
+        pytest.skip('pretrained classifier/data not present')
     backend = DynamicAnalyzer()
     for category, model in MODELS.items():
         report = backend.evaluate(model)

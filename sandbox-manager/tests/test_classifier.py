@@ -24,15 +24,15 @@ def rows(count, seed, malicious=False):
 
 @pytest.fixture
 def upstream(tmp_path):
-    folder = tmp_path / 'DynaHug-main' / 'classifier' / 'data'
+    folder = tmp_path / 'pretrained' / 'classifier' / 'data'
     folder.mkdir(parents=True)
     benign_file, real_file, injected_file = classifier.TRAIN_SETS['feature-extraction']
     rows(120, 1).to_parquet(folder / benign_file)
     rows(5, 2, True).to_parquet(folder / real_file)
     rows(60, 3, True).to_parquet(folder / injected_file)
     internal = pd.concat([rows(120, 1).head(10), rows(5, 2, True).head(2)])
-    internal.to_csv(folder / 'DynaHug_internal_test_set_feature-extraction.csv', index=False)
-    return tmp_path / 'DynaHug-main'
+    internal.to_csv(folder / 'internal_test_set_feature-extraction.csv', index=False)
+    return tmp_path / 'pretrained'
 
 
 def test_features_follow_reference_presence_and_frequency():

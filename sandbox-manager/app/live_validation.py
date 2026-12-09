@@ -46,7 +46,7 @@ def main(argv=None):
                '-q', '-rs', '-p', 'no:cacheprovider', '--junitxml', str(output / 'junit.xml'),
                '--basetemp', str(output / 'artifacts')]
     started = datetime.now(timezone.utc).isoformat()
-    # Real Docker, the strace runner image and the pretrained release (DynaHug-main). No fallback tracer,
+    # Real Docker, the strace runner image and the pretrained release (pretrained/). No fallback tracer,
     # no simulated capture, and skipped tests count as failures.
     with (output / 'pytest.log').open('w') as log:
         process = subprocess.Popen(command, cwd=project, stdout=subprocess.PIPE,

@@ -1,4 +1,4 @@
-"""Train ModelCage's own classifiers (adapted from the DynaHug research
+"""Train ModelCage's own classifiers (adapted from the pretrained research
 code, classifier/svm.py, MIT licence: see THIRD_PARTY_LICENSE).
 
 Plan, data and acceptance criteria: docs/retraining.md.
@@ -214,7 +214,7 @@ def load_training(category, upstream, workspaces, max_benign=None):
     injected = read_table(data / injected_file)
     # Keep the release's internal test set out of training and model selection, so the
     # acceptance check on it (docs/retraining.md section 6) measures unseen data.
-    held_out = data / f'DynaHug_internal_test_set_{tag}.csv'
+    held_out = data / f'internal_test_set_{tag}.csv'
     excluded = 0
     if held_out.is_file():
         keys = set(zip(*(read_table(held_out)[c].astype(str) for c in ('name', 'filename'))))

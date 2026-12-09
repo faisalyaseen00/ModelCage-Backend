@@ -13,7 +13,7 @@ __pycache__/
 sandbox-manager/hf-data/
 sandbox-manager/hf-strace/
 
-# DynaHug upstream clone (pinned in app/dynahug.py)
+# Old upstream clone of the pretrained release (no longer used)
 third_party/
 sandbox-manager/demo/
 test models/

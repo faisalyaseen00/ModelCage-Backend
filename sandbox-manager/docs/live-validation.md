@@ -1,7 +1,7 @@
 # Live validation
 
 `modelcage.live_validation` runs every `integration`-marked test against real
-Docker, the strace runner image and `DynaHug-main`, and keeps an auditable
+Docker, the strace runner image and the pretrained release (`pretrained/`), and keeps an auditable
 result. No sudo is needed; your user must be able to use Docker, and runsc must
 be installed as a Docker runtime (classifier scoring).
 
@@ -9,7 +9,7 @@ Prerequisites:
 
 ```bash
 cd sandbox-manager
-.venv/bin/python -m modelcage.analysis setup     # runner image modelcage-strace-runner:v2 + dynahug-venv volume
+.venv/bin/python -m modelcage.analysis setup     # runner image modelcage-strace-runner:v2 + modelcage-venv volume
 ```
 
 Run (choose a **new** output folder each time; it must not exist):

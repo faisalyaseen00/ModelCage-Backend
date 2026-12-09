@@ -105,8 +105,8 @@ MODELCAGE_RUNNER_IMAGE = "modelcage-runner:ml-v1"
 # pinned reference inference.py under strace (app/analysis.py), so gVisor-era
 # "pickle-load-ml-v1" measurements are excluded as unsupported_profile.
 EXECUTION_PROFILE = "modelcage-strace-881515"
-# Same capture under its pre-rename name; runs recorded with it stay valid.
-COMPATIBLE_PROFILES = frozenset({EXECUTION_PROFILE, "dynahug-strace-881515"})
+# Profiles whose measurements may be mixed into the same dataset.
+COMPATIBLE_PROFILES = frozenset({EXECUTION_PROFILE})
 
 # Largest model artifact accepted by uploads, batch collection and symbolic
 # category inspection.
